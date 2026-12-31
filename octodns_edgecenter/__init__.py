@@ -19,6 +19,12 @@ from octodns.record import GeoCodes, Record, Update
 # TODO: remove __VERSION__ with the next major version release
 __version__ = __VERSION__ = '1.2.0'
 
+# Record.managed_by and the record argument to supports_warn_or_except
+# both arrived after octoDNS 1.23.0. This flag and the helpers that use
+# it can be removed once octodns>1.23.0 is this provider's minimum
+# required version.
+_HAS_MANAGED_BY = hasattr(Record, 'managed_by')
+
 
 class EdgeCenterClientException(ProviderException):
     def __init__(self, r):
@@ -191,6 +197,9 @@ class _BaseProvider(BaseProvider):
         ]
 
         self.is_healthy_filters = [{"type": "is_healthy", "strict": False}]
+
+    def _manages(self, record):
+        return record.managed_by(self.id) if _HAS_MANAGED_BY else True
 
     def _add_dot_if_need(self, value):
         return f"{value}." if not value.endswith(".") else value
@@ -908,6 +917,9 @@ class _BaseProvider(BaseProvider):
         for record in desired.records:
             if record in changed:
                 # already have a change for it, skipping
+                continue
+
+            if not self._manages(record):
                 continue
 
             if getattr(record, "dynamic", False):
