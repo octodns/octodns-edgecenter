@@ -6,6 +6,7 @@ from os.path import dirname, join
 from unittest import TestCase
 from unittest.mock import Mock, call
 
+from helpers import UNMANAGED, with_managed_by, without_managed_by
 from requests_mock import ANY
 from requests_mock import mock as requests_mock
 
@@ -1809,3 +1810,81 @@ class TestEdgeCenterProviderFailover(TestCase):
                 ),
             ]
         )
+
+
+class TestEdgeCenterProviderUnmanaged(TestCase):
+    LIVE = {
+        'name': 'www.unit.tests',
+        'type': 'A',
+        'ttl': 300,
+        'filters': [
+            {'type': 'weighted_shuffle'},
+            {'type': 'first_n', 'limit': 1},
+        ],
+        'resource_records': [{'content': ['1.1.1.1'], 'meta': {'weight': 1}}],
+    }
+
+    def _provider(self):
+        provider = EdgeCenterProvider('test', token='token')
+        provider._client.zone_records = Mock(return_value=[self.LIVE])
+        provider._client._request = Mock()
+        return provider
+
+    def _desired(self, octodns):
+        # the passthrough meta is only picked up by _extra_changes
+        data = {
+            'ttl': 300,
+            'type': 'A',
+            'value': '1.1.1.1',
+            'dynamic': {
+                'pools': {
+                    'weight': {'values': [{'value': '1.1.1.1', 'weight': 1}]}
+                },
+                'rules': [{'pool': 'weight'}],
+            },
+            'octodns': {
+                'edgecenter': {
+                    'resource_record_meta': [
+                        {'value': '1.1.1.1', 'meta': {'notes': 'x'}}
+                    ]
+                },
+                **octodns,
+            },
+        }
+        zone = Zone('unit.tests.', [])
+        zone.add_record(Record.new(zone, 'www', data))
+        return zone
+
+    def _assert_updates(self, provider, octodns):
+        plan = provider.plan(self._desired(octodns))
+        self.assertEqual(
+            [('Update', 'www')],
+            [(c.__class__.__name__, c.record.name) for c in plan.changes],
+        )
+        provider.apply(plan)
+        self.assertEqual(
+            'PUT', provider._client._request.call_args_list[-1].args[0]
+        )
+
+    @with_managed_by()
+    def test_extra_changes_unmanaged(self):
+        for octodns in UNMANAGED:
+            with self.subTest(octodns=octodns):
+                self.assertIsNone(self._provider().plan(self._desired(octodns)))
+
+    @with_managed_by()
+    def test_extra_changes_managed(self):
+        for octodns in ({}, {'included': ['test']}):
+            with self.subTest(octodns=octodns):
+                self._assert_updates(self._provider(), octodns)
+
+    @without_managed_by()
+    def test_extra_changes_old_core(self):
+        for octodns in UNMANAGED:
+            with self.subTest(octodns=octodns):
+                provider = self._provider()
+                desired = self._desired(octodns)
+                existing = Zone('unit.tests.', [])
+                provider.populate(existing)
+                extras = provider._extra_changes(existing, desired, [])
+                self.assertEqual(['www'], [c.record.name for c in extras])
